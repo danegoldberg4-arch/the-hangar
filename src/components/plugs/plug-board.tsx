@@ -144,7 +144,7 @@ export function PlugBoard() {
     <div className="space-y-6">
       <div className="card-surface p-4">
         <p className="text-sm text-galv-dim leading-relaxed">
-          Smart plugs show real-time power usage and can be turned on/off remotely. Set solar automation to turn plugs on when the sun is shining and battery is charged.
+          Smart plugs show real-time power usage and can be turned on/off remotely. Solar automation isn&apos;t active yet: you can save settings, but nothing switches the plugs from them.
         </p>
       </div>
 
@@ -261,8 +261,8 @@ export function PlugBoard() {
                       </span>
                     )}
                     {auto.enabled && (
-                      <span className="font-narrow uppercase tracking-wider text-[0.6rem] text-amber-400 border border-amber-700/30 bg-amber-950/20 px-2 py-1 rounded">
-                        Auto
+                      <span className="font-narrow uppercase tracking-wider text-[0.6rem] text-galv-dim border border-line bg-steel-3 px-2 py-1 rounded">
+                        Auto (not active)
                       </span>
                     )}
                   </div>
@@ -286,13 +286,16 @@ export function PlugBoard() {
                         <path d="M12 3v1M12 20v1M3 12h1M20 12h1M5.6 5.6l.7.7M17.7 17.7l.7.7M5.6 18.4l.7-.7M17.7 6.3l.7-.7" />
                       </svg>
                       Solar Automation
+                      <span className="font-narrow uppercase tracking-wider text-[0.55rem] text-galv-dim border border-line rounded px-1.5 py-0.5">
+                        Not active yet
+                      </span>
                     </span>
                     <button
                       onClick={() => updateAutomation(plug.id, { enabled: !auto.enabled })}
                       className={`relative w-11 h-6 rounded-full transition-colors duration-300 ${
                         auto.enabled ? "bg-amber-400" : "bg-steel-3 border border-line"
                       }`}
-                      aria-label="Toggle automation"
+                      aria-label="Save solar automation setting (not active yet)"
                     >
                       <span
                         className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform duration-300 ${
@@ -350,7 +353,7 @@ export function PlugBoard() {
                       </div>
                       <div className="bg-amber-950/20 border border-amber-800/20 rounded-lg p-3 fade-in">
                         <p className="text-xs text-galv-dim leading-relaxed">
-                          Turns on when solar &gt; {auto.solarThresholdW}W and battery &gt; {auto.batteryThresholdPct}%. Turns off when battery drops below {auto.turnOffWhenBatteryBelow}%.
+                          Not active yet. When it is, this will turn on when solar &gt; {auto.solarThresholdW}W and battery &gt; {auto.batteryThresholdPct}%, and off when battery drops below {auto.turnOffWhenBatteryBelow}%.
                         </p>
                       </div>
                     </div>

@@ -8,7 +8,7 @@ export default function PlugsPage() {
         Smart Plugs
       </h1>
       <p className="lead text-galv-dim mb-8">
-        Control appliances remotely and automate based on solar conditions.
+        Control appliances remotely. Solar automation is not active yet.
       </p>
 
       <PlugBoard />
