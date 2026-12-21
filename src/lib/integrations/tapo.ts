@@ -40,6 +40,22 @@ function decodeTapoName(name: string): string {
   return name.trim();
 }
 
+// Describe a failed request without the request itself: an axios error
+// carries its config, which holds the cloud token (and on login, the
+// password), so it must never be logged whole.
+function describeError(err: unknown): string {
+  if (axios.isAxiosError(err)) {
+    const status = err.response?.status;
+    return [err.code, status ? `HTTP ${status}` : null, err.message].filter(Boolean).join(" ");
+  }
+  return err instanceof Error ? err.message : "unknown error";
+}
+
+// Last four characters only, enough to tell plugs apart in the logs.
+function shortId(deviceId: string): string {
+  return deviceId.slice(-4);
+}
+
 let cachedToken: string | null = null;
 let cachedBaseUrl: string | null = null;
 let tokenExpiry = 0;
@@ -119,7 +135,7 @@ async function listDevices(): Promise<TapoCloudDevice[]> {
 
     return (response.data?.result?.deviceList || []) as TapoCloudDevice[];
   } catch (err) {
-    console.error("[tapo] List devices failed:", err);
+    console.error("[tapo] List devices failed:", describeError(err));
     return [];
   }
 }
@@ -153,7 +169,7 @@ async function sendDeviceCommand(
 
     return true;
   } catch (err) {
-    console.error("[tapo] Command failed:", err);
+    console.error("[tapo] Command failed:", describeError(err));
     return false;
   }
 }
@@ -187,6 +203,13 @@ async function getDeviceInfo(
     });
 
     if (response.data?.error_code !== 0) {
+      console.error(
+        "[tapo] Read error:",
+        shortId(device.deviceId),
+        device.deviceModel,
+        response.data?.error_code,
+        response.data?.msg
+      );
       return null;
     }
 
@@ -197,6 +220,15 @@ async function getDeviceInfo(
     // No on/off value means the read didn't work. Report it as a failed read
     // rather than as a plug that is off.
     if (typeof sysInfo?.device_on !== "boolean") {
+      console.error(
+        "[tapo] Read had no on/off state:",
+        shortId(device.deviceId),
+        device.deviceModel,
+        "keys:",
+        Object.keys(responseData ?? {}).join(",") || "none",
+        "sysinfo error:",
+        responseData?.system?.get_sysinfo?.err_code ?? responseData?.error_code ?? "none"
+      );
       return null;
     }
 
@@ -204,7 +236,8 @@ async function getDeviceInfo(
       device_on: sysInfo.device_on,
       current_power: emeter?.power_mw ? emeter.power_mw / 1000 : undefined,  // mW to W
     };
-  } catch {
+  } catch (err) {
+    console.error("[tapo] Read failed:", shortId(device.deviceId), describeError(err));
     return null;
   }
 }
@@ -263,6 +296,8 @@ export async function syncDevicesToDb(): Promise<number> {
     synced++;
   }
 
+  const read = infos.filter(Boolean).length;
+  console.log(`[tapo] Sync: ${devices.length} plug(s) listed, ${read} read`);
   return synced;
 }
 
