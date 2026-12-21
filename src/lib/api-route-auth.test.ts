@@ -28,7 +28,13 @@ vi.mock("@/lib/prisma", () => ({
       update: vi.fn(async () => ({ id: "plug-1", isOn: true })),
       deleteMany: vi.fn(async () => ({ count: 1 })),
     },
-    systemStatus: { create: vi.fn(async () => ({})), findFirst: vi.fn(async () => null) },
+    systemStatus: {
+      create: vi.fn(async () => ({})),
+      findFirst: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
+      deleteMany: vi.fn(async () => ({ count: 0 })),
+      updateMany: vi.fn(async () => ({ count: 0 })),
+    },
     starlinkStatus: { findFirst: vi.fn(async () => null) },
     restockItem: { findMany: vi.fn(async () => []), update: vi.fn() },
     maintenanceItem: { findMany: vi.fn(async () => []) },
@@ -183,7 +189,14 @@ describe("private API routes require a signed-in user", () => {
 
     expect(plugs.status).toBe(200);
     await expect(plugs.json()).resolves.toEqual([
-      { id: "plug-1", deviceId: "tapo-secret", ip: "10.4.4.4", name: "Fridge" },
+      {
+        id: "plug-1",
+        deviceId: "tapo-secret",
+        ip: "10.4.4.4",
+        name: "Fridge",
+        pending: null,
+        stale: true,
+      },
     ]);
     expect(monitoring.status).toBe(200);
     await expect(monitoring.json()).resolves.toMatchObject({

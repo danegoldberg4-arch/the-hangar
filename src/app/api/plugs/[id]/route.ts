@@ -3,19 +3,22 @@ import { requireUser } from "@/lib/api-auth";
 import { prisma } from "@/lib/prisma";
 import { setDevicePower } from "@/lib/integrations/tapo";
 import { parseAutomation, serializeAutomation } from "@/lib/plugs";
+import {
+  activeCommandsByDevice,
+  commandSystemFor,
+  isPlugAction,
+  toPlugView,
+  toggleTargetOn,
+} from "@/lib/plug-commands";
+import { listPlugViews } from "@/lib/plug-views";
 export const maxDuration = 30;
-
-
 
 export async function GET() {
   const access = await requireUser();
   if (!access.ok) return access.response;
 
   try {
-    const plugs = await prisma.smartPlug.findMany({
-      orderBy: { name: "asc" },
-    });
-    return NextResponse.json(plugs);
+    return NextResponse.json(await listPlugViews());
   } catch {
     return NextResponse.json({ error: "Failed to list plugs" }, { status: 500 });
   }
@@ -60,9 +63,24 @@ export async function PATCH(
 
     // Handle on/off actions
     if (body.action) {
-      let targetOn: boolean;
-      if (body.action === "toggle") targetOn = !plug.isOn;
-      else targetOn = body.action === "turn_on";
+      if (body.action !== "toggle" && !isPlugAction(body.action)) {
+        return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+      }
+
+      const commandSystem = commandSystemFor(plug.deviceId);
+      const queued = await prisma.systemStatus.findMany({
+        where: { system: commandSystem },
+        orderBy: { recordedAt: "asc" },
+      });
+      const pending = activeCommandsByDevice(queued, new Date()).get(plug.deviceId);
+      const targetOn =
+        body.action === "toggle"
+          ? toggleTargetOn(plug.isOn, pending)
+          : body.action === "turn_on";
+
+      // Any earlier command for this plug is replaced by this one, so an old
+      // tap can never be carried out after a newer one.
+      await prisma.systemStatus.deleteMany({ where: { system: commandSystem } });
 
       // Try cloud API first
       let cloudSuccess = false;
@@ -71,10 +89,11 @@ export async function PATCH(
       }
 
       if (!cloudSuccess) {
-        // Cloud failed — queue command for the local relay
+        // Cloud failed: queue a short-lived command for the house relay. The
+        // stored state stays as it is until the relay reports the change.
         await prisma.systemStatus.create({
           data: {
-            system: `tapo_command_${plug.deviceId}`,
+            system: commandSystem,
             status: "pending",
             data: JSON.stringify({
               deviceId: plug.deviceId,
@@ -82,23 +101,9 @@ export async function PATCH(
             }),
           },
         });
-        // Optimistically update state — relay will confirm
-        const updated = await prisma.smartPlug.update({
-          where: { id },
-          data: { isOn: targetOn, lastSeen: new Date() },
-        });
-        return NextResponse.json({
-          ...updated,
-          pendingRelay: true,
-          message: "Command queued for local relay",
-        });
       }
 
-      const updated = await prisma.smartPlug.update({
-        where: { id },
-        data: { isOn: targetOn, lastSeen: new Date() },
-      });
-      return NextResponse.json(updated);
+      return NextResponse.json(await plugView(id));
     }
 
     // Handle automation settings
@@ -128,6 +133,17 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "Failed to update plug" }, { status: 500 });
   }
+}
+
+async function plugView(id: string) {
+  const plug = await prisma.smartPlug.findUnique({ where: { id } });
+  if (!plug) return null;
+  const queued = await prisma.systemStatus.findMany({
+    where: { system: commandSystemFor(plug.deviceId) },
+    orderBy: { recordedAt: "asc" },
+  });
+  const now = new Date();
+  return toPlugView(plug, activeCommandsByDevice(queued, now), now);
 }
 
 export async function DELETE(

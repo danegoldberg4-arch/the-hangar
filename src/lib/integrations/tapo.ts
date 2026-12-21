@@ -194,8 +194,14 @@ async function getDeviceInfo(
     const sysInfo = responseData?.system?.get_sysinfo;
     const emeter = responseData?.["smartlife.iot.common.emeter"]?.get_realtime;
 
+    // No on/off value means the read didn't work. Report it as a failed read
+    // rather than as a plug that is off.
+    if (typeof sysInfo?.device_on !== "boolean") {
+      return null;
+    }
+
     return {
-      device_on: sysInfo?.device_on ?? false,
+      device_on: sysInfo.device_on,
       current_power: emeter?.power_mw ? emeter.power_mw / 1000 : undefined,  // mW to W
     };
   } catch {
@@ -229,28 +235,28 @@ export async function syncDevicesToDb(): Promise<number> {
   for (const [index, device] of devices.entries()) {
     const deviceId = device.deviceId;
     const info = infos[index];
-    const isOn = info?.device_on ?? false;
-    const powerW = info?.current_power ?? 0;
     const existingId = existingByDeviceId.get(deviceId);
+    // A failed read keeps the last known state and its lastSeen time, so the
+    // page can show it as out of date instead of as off at 0 W.
+    const reading = info
+      ? { isOn: info.device_on, powerW: info.current_power ?? 0, lastSeen: new Date() }
+      : null;
 
     if (existingId) {
-      await prisma.smartPlug.update({
-        where: { id: existingId },
-        data: {
-          isOn,
-          powerW,
-          lastSeen: new Date(),
-          ...(device.alias && { name: decodeTapoName(device.alias) }),
-        },
-      });
+      const data = {
+        ...reading,
+        ...(device.alias && { name: decodeTapoName(device.alias) }),
+      };
+      if (Object.keys(data).length > 0) {
+        await prisma.smartPlug.update({ where: { id: existingId }, data });
+      }
     } else {
       await prisma.smartPlug.create({
         data: {
           name: decodeTapoName(device.alias || `Plug ${deviceId.slice(-4)}`),
           type: "tapo",
           deviceId,
-          isOn,
-          powerW,
+          ...(reading ?? { isOn: false, powerW: 0 }),
         },
       });
     }
@@ -286,20 +292,15 @@ export async function setDevicePower(deviceId: string, on: boolean): Promise<boo
   });
 
   if (success) {
-    // Update DB state
+    // The cloud accepted the command. Read the plug back so the stored state
+    // is what the plug reports, not just what was asked for.
+    const info = await getDeviceInfo(device, freshAuth.token);
     await prisma.smartPlug.updateMany({
       where: { deviceId },
-      data: { isOn: on, lastSeen: new Date() },
+      data: info
+        ? { isOn: info.device_on, powerW: info.current_power ?? 0, lastSeen: new Date() }
+        : { isOn: on, lastSeen: new Date() },
     });
-
-    // Try to get power reading after toggle
-    const info = await getDeviceInfo(device, freshAuth.token);
-    if (info) {
-      await prisma.smartPlug.updateMany({
-        where: { deviceId },
-        data: { powerW: info.current_power ?? 0 },
-      });
-    }
   }
 
   return success;

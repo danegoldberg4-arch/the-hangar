@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/api-auth";
-import { prisma } from "@/lib/prisma";
+import { listPlugViews } from "@/lib/plug-views";
 export const maxDuration = 30;
 
 
@@ -9,10 +9,7 @@ export async function GET() {
   if (!access.ok) return access.response;
 
   try {
-    const plugs = await prisma.smartPlug.findMany({
-      orderBy: { name: "asc" },
-    });
-    return NextResponse.json(plugs);
+    return NextResponse.json(await listPlugViews());
   } catch {
     return NextResponse.json([]);
   }

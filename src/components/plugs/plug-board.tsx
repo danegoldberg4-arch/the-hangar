@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
 interface Plug {
   id: string;
@@ -12,6 +12,26 @@ interface Plug {
   powerW: number;
   automation: string;
   lastSeen: string | null;
+  // A change that is waiting for the cloud or the house relay to confirm it.
+  pending: { action: "turn_on" | "turn_off"; expiresAt: string } | null;
+  // The stored state hasn't been read from the plug recently.
+  stale: boolean;
+}
+
+// While a change is waiting, check back this often until it is confirmed or
+// expires (a queued change lasts two minutes).
+const PENDING_REFRESH_MS = 10_000;
+
+function lastReadLabel(lastSeen: string | null): string {
+  if (!lastSeen) return "Never read";
+  const seen = new Date(lastSeen);
+  if (Number.isNaN(seen.getTime())) return "Never read";
+  return `Last read ${seen.toLocaleString([], {
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  })}`;
 }
 
 interface PlugAutomation {
@@ -33,11 +53,31 @@ export function PlugBoard() {
   const [plugs, setPlugs] = useState<Plug[]>([]);
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  // Plugs whose waiting change ran out without the plug switching.
+  const [notSwitched, setNotSwitched] = useState<string[]>([]);
+  const plugsRef = useRef<Plug[]>([]);
+
+  useEffect(() => {
+    plugsRef.current = plugs;
+  }, [plugs]);
 
   const loadPlugs = useCallback(async () => {
     try {
       const res = await fetch("/api/plugs", { credentials: "same-origin" });
-      if (res.ok) setPlugs(await res.json());
+      if (!res.ok) return;
+      const next: Plug[] = await res.json();
+      const failed = plugsRef.current
+        .filter((before) => {
+          if (!before.pending) return false;
+          const after = next.find((p) => p.id === before.id);
+          return !!after && !after.pending && after.isOn !== (before.pending.action === "turn_on");
+        })
+        .map((p) => p.id);
+      if (failed.length > 0) {
+        setNotSwitched((current) => [...current.filter((id) => !failed.includes(id)), ...failed]);
+      }
+      setPlugs(next);
     } finally {
       setLoading(false);
     }
@@ -47,28 +87,39 @@ export function PlugBoard() {
     loadPlugs();
   }, [loadPlugs]);
 
+  const hasPending = plugs.some((p) => p.pending);
+  useEffect(() => {
+    if (!hasPending) return;
+    const timer = setInterval(loadPlugs, PENDING_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [hasPending, loadPlugs]);
+
   async function togglePlug(id: string) {
     const plug = plugs.find((p) => p.id === id);
     if (!plug || toggling) return;
 
+    // Ask for the opposite of what the page shows: a change still waiting
+    // counts as where the plug is heading.
+    const showsOn = plug.pending ? plug.pending.action === "turn_on" : plug.isOn;
     setToggling(id);
-    setPlugs((prev) => prev.map((p) => p.id === id ? { ...p, isOn: !p.isOn } : p));
+    setToggleError(null);
+    setNotSwitched((current) => current.filter((other) => other !== id));
 
     try {
       const res = await fetch(`/api/plugs/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({ action: "toggle" }),
+        body: JSON.stringify({ action: showsOn ? "turn_off" : "turn_on" }),
       });
-      if (res.ok) {
-        const updated = await res.json();
-        setPlugs((prev) => prev.map((p) => p.id === id ? { ...updated } : p));
+      const updated = res.ok ? await res.json() : null;
+      if (updated) {
+        setPlugs((prev) => prev.map((p) => (p.id === id ? { ...updated } : p)));
       } else {
-        setPlugs((prev) => prev.map((p) => p.id === id ? { ...p, isOn: plug.isOn } : p));
+        setToggleError(id);
       }
     } catch {
-      setPlugs((prev) => prev.map((p) => p.id === id ? { ...p, isOn: plug.isOn } : p));
+      setToggleError(id);
     } finally {
       setToggling(null);
     }
@@ -116,6 +167,19 @@ export function PlugBoard() {
           plugs.map((plug, index) => {
             const auto = parseAutomation(plug.automation);
             const isToggling = toggling === plug.id;
+            const pendingOn = plug.pending ? plug.pending.action === "turn_on" : null;
+            const statusLabel =
+              pendingOn !== null
+                ? pendingOn
+                  ? "Turning on"
+                  : "Turning off"
+                : plug.stale
+                  ? plug.lastSeen
+                    ? `Last known ${plug.isOn ? "on" : "off"}`
+                    : "Unknown"
+                  : plug.isOn
+                    ? "On"
+                    : "Off";
 
             return (
               <div
@@ -134,7 +198,9 @@ export function PlugBoard() {
                           ? "on bg-green-950/50 border-2 border-green-600/40"
                           : "off bg-steel-3 border-2 border-line"
                       } ${isToggling ? "opacity-50 cursor-wait" : "cursor-pointer hover:scale-105"}`}
-                      aria-label={plug.isOn ? "Turn off" : "Turn on"}
+                      aria-label={
+                        (pendingOn ?? plug.isOn) ? "Turn off" : "Turn on"
+                      }
                     >
                       {isToggling ? (
                         <svg viewBox="0 0 24 24" className="w-6 h-6 text-galv animate-spin" fill="none" stroke="currentColor" strokeWidth={2}>
@@ -175,13 +241,25 @@ export function PlugBoard() {
                   <div className="flex items-center gap-3">
                     <span
                       className={`font-narrow uppercase tracking-wider text-xs font-bold px-3 py-1.5 rounded-md ${
-                        plug.isOn
-                          ? "text-green-400 bg-green-950/30"
-                          : "text-galv-dim bg-steel-3"
+                        pendingOn !== null
+                          ? "text-amber-400 bg-amber-950/30"
+                          : plug.stale
+                            ? "text-galv-dim bg-steel-3 border border-dashed border-line"
+                            : plug.isOn
+                              ? "text-green-400 bg-green-950/30"
+                              : "text-galv-dim bg-steel-3"
                       }`}
                     >
-                      {plug.isOn ? "On" : "Off"}
+                      {statusLabel}
                     </span>
+                    {toggleError === plug.id && (
+                      <span className="font-narrow text-xs text-red-400">Couldn&apos;t send. Try again.</span>
+                    )}
+                    {toggleError !== plug.id && notSwitched.includes(plug.id) && (
+                      <span className="font-narrow text-xs text-red-400">
+                        Didn&apos;t switch. The plug or house relay may be offline.
+                      </span>
+                    )}
                     {auto.enabled && (
                       <span className="font-narrow uppercase tracking-wider text-[0.6rem] text-amber-400 border border-amber-700/30 bg-amber-950/20 px-2 py-1 rounded">
                         Auto
@@ -189,11 +267,13 @@ export function PlugBoard() {
                     )}
                   </div>
                   <div className="text-right">
-                    <div className={`font-narrow font-bold text-2xl ${plug.powerW > 0 ? "text-amber-400" : "text-galv-dim"}`}>
-                      {plug.powerW > 0 ? plug.powerW.toFixed(0) : "0"}
+                    <div className={`font-narrow font-bold text-2xl ${plug.powerW > 0 && !plug.stale ? "text-amber-400" : "text-galv-dim"}`}>
+                      {plug.stale && !plug.lastSeen ? "–" : plug.powerW > 0 ? plug.powerW.toFixed(0) : "0"}
                       <span className="text-sm text-galv-dim ml-1">W</span>
                     </div>
-                    <div className="font-narrow uppercase tracking-wider text-[0.55rem] text-galv-dim">Now</div>
+                    <div className="font-narrow uppercase tracking-wider text-[0.55rem] text-galv-dim">
+                      {plug.stale ? lastReadLabel(plug.lastSeen) : "Now"}
+                    </div>
                   </div>
                 </div>
 

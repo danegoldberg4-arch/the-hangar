@@ -1,6 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { hasValidBearerToken } from "@/lib/bearer-auth";
+import {
+  PLUG_COMMAND_PREFIX,
+  planRelayPickup,
+  type ReportedPlugState,
+} from "@/lib/plug-commands";
 
 export const maxDuration = 15;
 
@@ -45,28 +50,28 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Check for pending commands
-    // Commands are stored as SystemStatus with system = "tapo_command_{deviceId}"
-    const pendingCommands = await prisma.systemStatus.findMany({
-      where: {
-        system: { startsWith: "tapo_command_" },
-      },
+    // Hand over the plug commands that are still fresh. Expired ones are
+    // dropped, so a plug never switches long after someone tapped it.
+    const reported: ReportedPlugState[] = plugs.filter(
+      (plug: { deviceId?: unknown; isOn?: unknown }): plug is ReportedPlugState =>
+        typeof plug?.deviceId === "string" && typeof plug?.isOn === "boolean"
+    );
+    const commandRows = await prisma.systemStatus.findMany({
+      where: { system: { startsWith: PLUG_COMMAND_PREFIX } },
       orderBy: { recordedAt: "asc" },
     });
+    const plan = planRelayPickup(commandRows, reported, new Date());
 
-    const commands = pendingCommands.map((c) => {
-      const data = JSON.parse(c.data);
-      return { deviceId: data.deviceId, action: data.action };
-    });
-
-    // Clear pending commands
-    if (pendingCommands.length > 0) {
-      await prisma.systemStatus.deleteMany({
-        where: {
-          id: { in: pendingCommands.map((c) => c.id) },
-        },
+    if (plan.deleteIds.length > 0) {
+      await prisma.systemStatus.deleteMany({ where: { id: { in: plan.deleteIds } } });
+    }
+    if (plan.markSentIds.length > 0) {
+      await prisma.systemStatus.updateMany({
+        where: { id: { in: plan.markSentIds } },
+        data: { status: "sent" },
       });
     }
+    const commands = plan.deliver;
 
     return NextResponse.json({
       ok: true,

@@ -86,6 +86,7 @@ async function getLocalPlugInfo(device) {
       ip: device.ip,
       isOn: info.device_on,
       powerW,
+      readOk: true, // Last local read worked
       dev, // Keep the device handle for control
     };
   } catch (err) {
@@ -95,9 +96,11 @@ async function getLocalPlugInfo(device) {
 }
 
 async function reportToServer(plugs) {
+  // Only report plugs whose last local read worked. A plug that couldn't be
+  // read keeps its last known state on the server, shown there as out of date.
   const payload = {
     source: "tapo_relay",
-    plugs: plugs.map(p => ({
+    plugs: plugs.filter(p => p.readOk !== false).map(p => ({
       deviceId: p.deviceId,
       name: p.name,
       isOn: p.isOn,
@@ -194,6 +197,7 @@ async function main() {
           if (plug.dev) {
             const info = await plug.dev.getDeviceInfo();
             plug.isOn = info.device_on;
+            plug.readOk = true;
             try {
               const energy = await plug.dev.getEnergyUsage();
               plug.powerW = energy?.power_mw ? (energy.power_mw / 1000) : 0;
@@ -201,6 +205,7 @@ async function main() {
           }
         } catch {
           // Plug might have gone offline, try to reconnect
+          plug.readOk = false;
           console.log(`[relay] Reconnecting ${plug.name}...`);
           const devices = await discoverPlugs();
           const device = devices.find(d => d.deviceId === plug.deviceId);
