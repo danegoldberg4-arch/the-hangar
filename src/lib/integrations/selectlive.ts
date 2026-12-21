@@ -10,6 +10,8 @@ import { fetchWithTimeout } from "@/lib/integrations/http";
 
 const SELECT_LIVE_URL = "https://select.live";
 const POWER_SOURCE = "select.live";
+// Must leave room inside the route's maxDuration for the database write that
+// follows, which can wait on a Neon cold start.
 const SELECT_LIVE_DEADLINE_MS = 24_000;
 const SELECT_LIVE_REQUEST_TIMEOUT_MS = 5_500;
 
@@ -116,7 +118,10 @@ function sourceDate(timestamp: number): Date | null {
   return parseSourceTimestamp(milliseconds);
 }
 
-async function requestPower(
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+const RETRY_PAUSE_MS = 1_500;
+
+async function requestPowerOnce(
   systemNumber: string,
   cookies: string,
   deadline: number
@@ -129,6 +134,22 @@ async function requestPower(
     },
     requestTimeout(deadline)
   );
+}
+
+// select.live's gateway sometimes answers 502/503/504 for a moment. Try once
+// more after a short pause, if the deadline still leaves room for it.
+async function requestPower(
+  systemNumber: string,
+  cookies: string,
+  deadline: number
+): Promise<Response> {
+  const res = await requestPowerOnce(systemNumber, cookies, deadline);
+  if (!RETRYABLE_STATUSES.has(res.status)) return res;
+  if (deadline - Date.now() < RETRY_PAUSE_MS + SELECT_LIVE_REQUEST_TIMEOUT_MS) return res;
+
+  console.warn(`[select.live] HTTP ${res.status}; retrying once`);
+  await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE_MS));
+  return requestPowerOnce(systemNumber, cookies, deadline);
 }
 
 export async function fetchPowerData(): Promise<PowerStatus | null> {

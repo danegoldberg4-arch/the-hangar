@@ -2,7 +2,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { hasValidBearerToken } from "@/lib/bearer-auth";
 import { syncDevicesToDb } from "@/lib/integrations/tapo";
 
-export const maxDuration = 15;
+// Outside calls plus a Neon cold start can take longer than 15s. Hobby allows
+// up to 60s for a function, the same limit /api/cron/poll uses.
+export const maxDuration = 60;
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET;

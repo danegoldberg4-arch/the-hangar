@@ -160,7 +160,8 @@ async function sendDeviceCommand(
 
 async function getDeviceInfo(
   device: TapoCloudDevice,
-  token: string
+  token: string,
+  timeoutMs = 15000
 ): Promise<{ device_on: boolean; current_power?: number } | null> {
   try {
     const response = await axios({
@@ -182,7 +183,7 @@ async function getDeviceInfo(
         },
       },
       params: { token },
-      timeout: 15000,
+      timeout: timeoutMs,
     });
 
     if (response.data?.error_code !== 0) {
@@ -202,35 +203,39 @@ async function getDeviceInfo(
   }
 }
 
+// A sync makes one cloud call per plug. Run them together, each with a
+// shorter limit, so the whole sync fits well inside the cron route's limit.
+const SYNC_DEVICE_TIMEOUT_MS = 8_000;
+
 export async function syncDevicesToDb(): Promise<number> {
   const auth = await login();
   if (!auth) return 0;
 
-  const devices = await listDevices();
+  const devices = (await listDevices()).filter((device) => device.deviceId);
   if (devices.length === 0) return 0;
 
+  const [infos, existingPlugs] = await Promise.all([
+    Promise.all(
+      devices.map((device) => getDeviceInfo(device, auth.token, SYNC_DEVICE_TIMEOUT_MS))
+    ),
+    prisma.smartPlug.findMany({
+      where: { deviceId: { in: devices.map((device) => device.deviceId) } },
+      select: { id: true, deviceId: true },
+    }),
+  ]);
+  const existingByDeviceId = new Map(existingPlugs.map((plug) => [plug.deviceId, plug.id]));
+
   let synced = 0;
-  for (const device of devices) {
+  for (const [index, device] of devices.entries()) {
     const deviceId = device.deviceId;
-    if (!deviceId) continue;
+    const info = infos[index];
+    const isOn = info?.device_on ?? false;
+    const powerW = info?.current_power ?? 0;
+    const existingId = existingByDeviceId.get(deviceId);
 
-    // Get actual device state (on/off + power)
-    let isOn = false;
-    let powerW = 0;
-
-    const info = await getDeviceInfo(device, auth.token);
-    if (info) {
-      isOn = info.device_on;
-      powerW = info.current_power ?? 0;
-    }
-
-    const existing = await prisma.smartPlug.findFirst({
-      where: { deviceId },
-    });
-
-    if (existing) {
+    if (existingId) {
       await prisma.smartPlug.update({
-        where: { id: existing.id },
+        where: { id: existingId },
         data: {
           isOn,
           powerW,
