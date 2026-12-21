@@ -52,6 +52,12 @@ export interface PendingPlugChange {
   expiresAt: string;
 }
 
+// Commands are filed under the plug's Tapo device id, or its own id for a
+// plug added by hand without one.
+export function commandKeyFor(plug: { id: string; deviceId: string }): string {
+  return plug.deviceId || plug.id;
+}
+
 export function commandSystemFor(deviceId: string): string {
   return `${PLUG_COMMAND_PREFIX}${deviceId}`;
 }
@@ -175,14 +181,16 @@ export function isPlugStale(lastSeen: Date | string | null | undefined, now: Dat
 
 // What the Plugs page needs on top of the stored row: a change that is still
 // waiting to be confirmed, and whether the stored state is out of date.
-export function toPlugView<T extends { deviceId: string; lastSeen?: Date | string | null }>(
+export function toPlugView<
+  T extends { id: string; deviceId: string; lastSeen?: Date | string | null }
+>(
   plug: T,
   active: Map<string, PlugCommand>,
   now: Date
 ): T & { pending: PendingPlugChange | null; stale: boolean } {
   return {
     ...plug,
-    pending: pendingChangeFor(plug.deviceId, active),
+    pending: pendingChangeFor(commandKeyFor(plug), active),
     stale: isPlugStale(plug.lastSeen, now),
   };
 }

@@ -1,17 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireUser } from "@/lib/api-auth";
 import { prisma } from "@/lib/prisma";
-import { setDevicePower } from "@/lib/integrations/tapo";
+import { getSmartThingsConnection, sendSwitch } from "@/lib/integrations/smartthings";
 import { parseAutomation, serializeAutomation } from "@/lib/plugs";
 import {
   activeCommandsByDevice,
+  commandKeyFor,
   commandSystemFor,
   isPlugAction,
-  toPlugView,
   toggleTargetOn,
 } from "@/lib/plug-commands";
-import { listPlugViews } from "@/lib/plug-views";
-export const maxDuration = 30;
+import { getPlugView, listPlugViews } from "@/lib/plug-views";
+import { openProbe, readLoadBeforeSwitch } from "@/lib/plug-power-estimate";
+import { refreshPlugFromSmartThings, waitForConfirm } from "@/lib/plug-smartthings-sync";
+// The house load read alongside a switch can take a while on a slow select.live.
+export const maxDuration = 60;
 
 export async function GET() {
   const access = await requireUser();
@@ -67,43 +70,54 @@ export async function PATCH(
         return NextResponse.json({ error: "Unknown action" }, { status: 400 });
       }
 
-      const commandSystem = commandSystemFor(plug.deviceId);
+      // Tapo's cloud no longer takes this site's commands and there is no
+      // relay at the house, so switching goes through SmartThings.
+      const connection = await getSmartThingsConnection();
+      if (!connection.connected || !plug.smartthingsDeviceId) {
+        return NextResponse.json(
+          { error: "Remote switching isn't set up for this plug" },
+          { status: 409 }
+        );
+      }
+
+      const key = commandKeyFor(plug);
+      const commandSystem = commandSystemFor(key);
       const queued = await prisma.systemStatus.findMany({
         where: { system: commandSystem },
         orderBy: { recordedAt: "asc" },
       });
-      const pending = activeCommandsByDevice(queued, new Date()).get(plug.deviceId);
+      const pending = activeCommandsByDevice(queued, new Date()).get(key);
       const targetOn =
         body.action === "toggle"
           ? toggleTargetOn(plug.isOn, pending)
           : body.action === "turn_on";
 
-      // Any earlier command for this plug is replaced by this one, so an old
-      // tap can never be carried out after a newer one.
+      // Read the house load alongside the switch, so the change it makes
+      // can be measured without holding the switch up.
+      const switchedAt = new Date();
+      const beforeRead = readLoadBeforeSwitch(switchedAt);
+      const sent = await sendSwitch(plug.smartthingsDeviceId, targetOn);
+      const before = await beforeRead;
+      if (!sent) {
+        return NextResponse.json({ error: "SmartThings didn't take the switch" }, { status: 502 });
+      }
+
+      // Any earlier change for this plug is replaced by this one. It shows as
+      // waiting until SmartThings reports the plug in the new state.
       await prisma.systemStatus.deleteMany({ where: { system: commandSystem } });
+      await prisma.systemStatus.create({
+        data: {
+          system: commandSystem,
+          status: "sent",
+          data: JSON.stringify({ deviceId: key, action: targetOn ? "turn_on" : "turn_off" }),
+        },
+      });
+      if (before) await openProbe(plug.id, targetOn, before, switchedAt);
 
-      // Try cloud API first
-      let cloudSuccess = false;
-      if (plug.type === "tapo") {
-        cloudSuccess = await setDevicePower(plug.deviceId, targetOn);
-      }
+      await waitForConfirm();
+      await refreshPlugFromSmartThings(plug, new Date());
 
-      if (!cloudSuccess) {
-        // Cloud failed: queue a short-lived command for the house relay. The
-        // stored state stays as it is until the relay reports the change.
-        await prisma.systemStatus.create({
-          data: {
-            system: commandSystem,
-            status: "pending",
-            data: JSON.stringify({
-              deviceId: plug.deviceId,
-              action: targetOn ? "turn_on" : "turn_off",
-            }),
-          },
-        });
-      }
-
-      return NextResponse.json(await plugView(id));
+      return NextResponse.json(await getPlugView(id));
     }
 
     // Handle automation settings
@@ -133,17 +147,6 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "Failed to update plug" }, { status: 500 });
   }
-}
-
-async function plugView(id: string) {
-  const plug = await prisma.smartPlug.findUnique({ where: { id } });
-  if (!plug) return null;
-  const queued = await prisma.systemStatus.findMany({
-    where: { system: commandSystemFor(plug.deviceId) },
-    orderBy: { recordedAt: "asc" },
-  });
-  const now = new Date();
-  return toPlugView(plug, activeCommandsByDevice(queued, now), now);
 }
 
 export async function DELETE(

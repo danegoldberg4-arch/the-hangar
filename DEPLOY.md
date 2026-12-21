@@ -161,6 +161,30 @@ Restart the updated relay before deploying the stricter ingestion API. The API
 requires `observedAt` and Starlink operational `state`; it never records a
 collection failure as a fresh offline sample.
 
+## 8. Switch the Plugs Through SmartThings
+
+Tapo's cloud answers "Device is offline" to the commands this site can send,
+so on/off goes through SmartThings instead. SmartThings gives on and off but
+no power readings; the Plugs page estimates each plug's draw from the change
+in the house load (select.live) when it switches, and labels it an estimate.
+
+1. In the SmartThings app, add a partner device, search for Tapo, choose
+   Outlet, and link your TP-Link account. The plugs should then appear in
+   SmartThings under the same names as in the Tapo app.
+2. On your own computer, install the SmartThings CLI and run
+   `smartthings apps:create`. Choose an OAuth-In app, give the redirect URI
+   `https://the-hangar-one.vercel.app/api/smartthings/callback`, and choose
+   the scopes `r:devices:*` and `x:devices:*`. The CLI shows the client id
+   and secret once.
+3. In Vercel, add `SMARTTHINGS_CLIENT_ID` and `SMARTTHINGS_CLIENT_SECRET` to
+   the Production environment and redeploy.
+4. Signed in to the site as an admin at `https://the-hangar-one.vercel.app`,
+   open Plugs and choose Connect SmartThings. Plugs are linked by name.
+
+The site keeps the SmartThings sign-in fresh on every plug check. If it
+lapses (for example, no plug check runs for weeks, or `AUTH_SECRET`
+changes), the Plugs page asks an admin to reconnect.
+
 ## Rollback and Recovery
 
 1. Stop the rollout if migrations or smoke checks fail.

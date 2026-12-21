@@ -215,6 +215,21 @@ model SmartPlug {
   automation  String    @default("{}")
   lastSeen    DateTime?
   createdAt   DateTime  @default(now())
+  // SmartThings device that switches this plug, once SmartThings is linked.
+  smartthingsDeviceId String @default("")
+  // Power worked out from the change in the house load when it last switched
+  // on. An estimate, not a meter reading.
+  estimatedW  Float?
+  estimatedAt DateTime?
 
   @@index([type, deviceId])
+}
+
+// Encrypted sign-in for an outside service, such as SmartThings. The version
+// goes up on every change so two refreshes can't overwrite each other.
+model IntegrationCredential {
+  id        String   @id
+  data      String
+  version   Int      @default(0)
+  updatedAt DateTime @updatedAt
 }

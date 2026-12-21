@@ -16,6 +16,19 @@ interface Plug {
   pending: { action: "turn_on" | "turn_off"; expiresAt: string } | null;
   // The stored state hasn't been read from the plug recently.
   stale: boolean;
+  // The site can switch this plug (through SmartThings).
+  canSwitch: boolean;
+  // A power estimate from the house load is being measured.
+  estimating: boolean;
+  estimatedW: number | null;
+  estimatedAt: string | null;
+}
+
+interface SmartThingsStatus {
+  configured: boolean;
+  connected: boolean;
+  needsReconnect: boolean;
+  canConnect: boolean;
 }
 
 // While a change is waiting, check back this often until it is confirmed or
@@ -57,6 +70,8 @@ export function PlugBoard() {
   // Plugs whose waiting change ran out without the plug switching.
   const [notSwitched, setNotSwitched] = useState<string[]>([]);
   const plugsRef = useRef<Plug[]>([]);
+  const [smartThings, setSmartThings] = useState<SmartThingsStatus | null>(null);
+  const [toggleMessage, setToggleMessage] = useState<string | null>(null);
 
   useEffect(() => {
     plugsRef.current = plugs;
@@ -64,7 +79,11 @@ export function PlugBoard() {
 
   const loadPlugs = useCallback(async () => {
     try {
-      const res = await fetch("/api/plugs", { credentials: "same-origin" });
+      const [res, status] = await Promise.all([
+        fetch("/api/plugs", { credentials: "same-origin" }),
+        fetch("/api/smartthings/status", { credentials: "same-origin" }).catch(() => null),
+      ]);
+      if (status?.ok) setSmartThings(await status.json());
       if (!res.ok) return;
       const next: Plug[] = await res.json();
       const failed = plugsRef.current
@@ -87,7 +106,7 @@ export function PlugBoard() {
     loadPlugs();
   }, [loadPlugs]);
 
-  const hasPending = plugs.some((p) => p.pending);
+  const hasPending = plugs.some((p) => p.pending || p.estimating);
   useEffect(() => {
     if (!hasPending) return;
     const timer = setInterval(loadPlugs, PENDING_REFRESH_MS);
@@ -103,6 +122,7 @@ export function PlugBoard() {
     const showsOn = plug.pending ? plug.pending.action === "turn_on" : plug.isOn;
     setToggling(id);
     setToggleError(null);
+    setToggleMessage(null);
     setNotSwitched((current) => current.filter((other) => other !== id));
 
     try {
@@ -112,11 +132,12 @@ export function PlugBoard() {
         credentials: "same-origin",
         body: JSON.stringify({ action: showsOn ? "turn_off" : "turn_on" }),
       });
-      const updated = res.ok ? await res.json() : null;
-      if (updated) {
+      const updated = await res.json().catch(() => null);
+      if (res.ok && updated) {
         setPlugs((prev) => prev.map((p) => (p.id === id ? { ...updated } : p)));
       } else {
         setToggleError(id);
+        setToggleMessage(typeof updated?.error === "string" ? updated.error : null);
       }
     } catch {
       setToggleError(id);
@@ -142,9 +163,30 @@ export function PlugBoard() {
 
   return (
     <div className="space-y-6">
+      {smartThings && !smartThings.connected && (
+        <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-galv-dim leading-relaxed">
+            {!smartThings.configured
+              ? "Remote switching needs SmartThings, which isn't set up on the server yet."
+              : smartThings.needsReconnect
+                ? "The SmartThings sign-in has run out, so the plugs can't be switched until it's connected again."
+                : "Remote switching goes through SmartThings. Connect it to switch the plugs from here."}
+            {smartThings.configured && !smartThings.canConnect && " An admin can connect it."}
+          </p>
+          {smartThings.configured && smartThings.canConnect && (
+            <a
+              href="/api/smartthings/connect"
+              className="font-narrow uppercase tracking-wider text-xs font-bold px-3 py-2 rounded-md bg-steel-3 border border-line text-paper hover:border-iron"
+            >
+              {smartThings.needsReconnect ? "Reconnect SmartThings" : "Connect SmartThings"}
+            </a>
+          )}
+        </div>
+      )}
+
       <div className="card-surface p-4">
         <p className="text-sm text-galv-dim leading-relaxed">
-          Smart plugs show real-time power usage and can be turned on/off remotely. Solar automation isn&apos;t active yet: you can save settings, but nothing switches the plugs from them.
+          Plugs switch through SmartThings. Power is estimated from the change in the house load when a plug switches on, so it&apos;s approximate. Solar automation isn&apos;t active yet: you can save settings, but nothing switches the plugs from them.
         </p>
       </div>
 
@@ -192,12 +234,13 @@ export function PlugBoard() {
                   <div className="flex items-center gap-4">
                     <button
                       onClick={() => togglePlug(plug.id)}
-                      disabled={isToggling}
+                      disabled={isToggling || !plug.canSwitch}
+                      title={plug.canSwitch ? undefined : "Remote switching isn't set up for this plug"}
                       className={`plug-toggle w-14 h-14 rounded-full flex items-center justify-center flex-none transition-all duration-300 ${
                         plug.isOn
                           ? "on bg-green-950/50 border-2 border-green-600/40"
                           : "off bg-steel-3 border-2 border-line"
-                      } ${isToggling ? "opacity-50 cursor-wait" : "cursor-pointer hover:scale-105"}`}
+                      } ${isToggling ? "opacity-50 cursor-wait" : plug.canSwitch ? "cursor-pointer hover:scale-105" : "opacity-40 cursor-not-allowed"}`}
                       aria-label={
                         (pendingOn ?? plug.isOn) ? "Turn off" : "Turn on"
                       }
@@ -253,11 +296,13 @@ export function PlugBoard() {
                       {statusLabel}
                     </span>
                     {toggleError === plug.id && (
-                      <span className="font-narrow text-xs text-red-400">Couldn&apos;t send. Try again.</span>
+                      <span className="font-narrow text-xs text-red-400">
+                        {toggleMessage ?? "Couldn't send. Try again."}
+                      </span>
                     )}
                     {toggleError !== plug.id && notSwitched.includes(plug.id) && (
                       <span className="font-narrow text-xs text-red-400">
-                        Didn&apos;t switch. The plug or house relay may be offline.
+                        Didn&apos;t switch. The plug may be offline.
                       </span>
                     )}
                     {auto.enabled && (
@@ -267,13 +312,41 @@ export function PlugBoard() {
                     )}
                   </div>
                   <div className="text-right">
-                    <div className={`font-narrow font-bold text-2xl ${plug.powerW > 0 && !plug.stale ? "text-amber-400" : "text-galv-dim"}`}>
-                      {plug.stale && !plug.lastSeen ? "–" : plug.powerW > 0 ? plug.powerW.toFixed(0) : "0"}
-                      <span className="text-sm text-galv-dim ml-1">W</span>
-                    </div>
-                    <div className="font-narrow uppercase tracking-wider text-[0.55rem] text-galv-dim">
-                      {plug.stale ? lastReadLabel(plug.lastSeen) : "Now"}
-                    </div>
+                    {(() => {
+                      const metered = plug.powerW > 0 && !plug.stale;
+                      const estimate = !metered && plug.isOn && plug.estimatedW ? plug.estimatedW : null;
+                      const value = metered
+                        ? plug.powerW.toFixed(0)
+                        : estimate !== null
+                          ? `≈${estimate.toFixed(0)}`
+                          : plug.stale && !plug.lastSeen
+                            ? "–"
+                            : plug.isOn
+                              ? "–"
+                              : "0";
+                      const caption = plug.estimating
+                        ? "Measuring"
+                        : metered
+                          ? "Now"
+                          : estimate !== null
+                            ? "Estimate from house load"
+                            : plug.stale
+                              ? lastReadLabel(plug.lastSeen)
+                              : plug.isOn
+                                ? "Not measured yet"
+                                : "Now";
+                      return (
+                        <>
+                          <div className={`font-narrow font-bold text-2xl ${metered || estimate !== null ? "text-amber-400" : "text-galv-dim"}`}>
+                            {value}
+                            <span className="text-sm text-galv-dim ml-1">W</span>
+                          </div>
+                          <div className="font-narrow uppercase tracking-wider text-[0.55rem] text-galv-dim">
+                            {caption}
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 

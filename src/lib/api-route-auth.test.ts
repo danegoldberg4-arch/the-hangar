@@ -196,6 +196,8 @@ describe("private API routes require a signed-in user", () => {
         name: "Fridge",
         pending: null,
         stale: true,
+        canSwitch: false,
+        estimating: false,
       },
     ]);
     expect(monitoring.status).toBe(200);

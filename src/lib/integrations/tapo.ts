@@ -253,16 +253,24 @@ export async function syncDevicesToDb(): Promise<number> {
   const devices = (await listDevices()).filter((device) => device.deviceId);
   if (devices.length === 0) return 0;
 
-  const [infos, existingPlugs] = await Promise.all([
-    Promise.all(
-      devices.map((device) => getDeviceInfo(device, auth.token, SYNC_DEVICE_TIMEOUT_MS))
-    ),
-    prisma.smartPlug.findMany({
-      where: { deviceId: { in: devices.map((device) => device.deviceId) } },
-      select: { id: true, deviceId: true },
-    }),
-  ]);
+  const existingPlugs = await prisma.smartPlug.findMany({
+    where: { deviceId: { in: devices.map((device) => device.deviceId) } },
+    select: { id: true, deviceId: true, smartthingsDeviceId: true },
+  });
   const existingByDeviceId = new Map(existingPlugs.map((plug) => [plug.deviceId, plug.id]));
+  // Plugs linked to SmartThings are read there. Tapo's cloud answers
+  // "Device is offline" for these plugs, so only the list and names come
+  // from it.
+  const viaSmartThings = new Set(
+    existingPlugs.filter((plug) => plug.smartthingsDeviceId).map((plug) => plug.deviceId)
+  );
+  const infos = await Promise.all(
+    devices.map((device) =>
+      viaSmartThings.has(device.deviceId)
+        ? Promise.resolve(null)
+        : getDeviceInfo(device, auth.token, SYNC_DEVICE_TIMEOUT_MS)
+    )
+  );
 
   let synced = 0;
   for (const [index, device] of devices.entries()) {
@@ -297,7 +305,9 @@ export async function syncDevicesToDb(): Promise<number> {
   }
 
   const read = infos.filter(Boolean).length;
-  console.log(`[tapo] Sync: ${devices.length} plug(s) listed, ${read} read`);
+  console.log(
+    `[tapo] Sync: ${devices.length} plug(s) listed, ${read} read, ${viaSmartThings.size} via SmartThings`
+  );
   return synced;
 }
 
